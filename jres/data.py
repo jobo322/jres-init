@@ -16,10 +16,11 @@ class Sample:
     singlets: np.ndarray  # [k,3]: nu, gamma, R
     origin: float = 0.0
     coefficients: np.ndarray | None = None
+    species: tuple[str, ...] | None = None
 
 
-def simulate(cfg, rng, stage=5, *, count=None, with_singlet=None):
-    """Generate one synthetic ROI with increasing complexity across stages 1..5."""
+def simulate_generic(cfg, rng, stage=5, *, count=None, with_singlet=None):
+    """Generate one generic random synthetic ROI across stages 1..5."""
     g, m = cfg.grid, cfg.model
     t, f = g.axes()
     if count is None:
@@ -65,6 +66,21 @@ def simulate(cfg, rng, stage=5, *, count=None, with_singlet=None):
     noise = rng.normal(size=signal.shape) + 1j * rng.normal(size=signal.shape)
     signal += noise * (height / snr)
     return Sample(signal, labels, singlets, coefficients=coeff)
+
+
+def simulate(cfg, rng, stage=5, *, count=None, with_singlet=None, priors=None):
+    """Generate one synthetic ROI using either the generic or hierarchical bile-acid model."""
+    if cfg.simulation.mode == "bile_acids":
+        if rng.random() < cfg.simulation.generic_fraction:
+            sample = simulate_generic(cfg, rng, stage, count=count, with_singlet=with_singlet)
+            sample.origin = float(cfg.simulation.reference_ppm * cfg.simulation.field_mhz)
+            return sample
+        from .bile_acids import simulate_bile_acids
+
+        return simulate_bile_acids(
+            cfg, rng, stage, count=count, with_singlet=with_singlet, priors=priors
+        )
+    return simulate_generic(cfg, rng, stage, count=count, with_singlet=with_singlet)
 
 
 def write_sample(path, sample, cfg):
@@ -152,6 +168,11 @@ def batch_stream(cfg, stage, seed, steps, device, folder=None):
             paths = files[offset : offset + cfg.train.batch]
             yield make_batch([read_sample(p, cfg, supervised=True) for p in paths], cfg, device)
         return
+    priors = None
+    if not files and cfg.simulation.mode == "bile_acids":
+        from .bile_acids import load_priors
+
+        priors = load_priors(cfg.simulation.priors_path or None)
     for _ in range(steps):
         if files:
             samples = [
@@ -159,5 +180,5 @@ def batch_stream(cfg, stage, seed, steps, device, folder=None):
                 for i in rng.integers(len(files), size=cfg.train.batch)
             ]
         else:
-            samples = [simulate(cfg, rng, stage) for _ in range(cfg.train.batch)]
+            samples = [simulate(cfg, rng, stage, priors=priors) for _ in range(cfg.train.batch)]
         yield make_batch(samples, cfg, device)

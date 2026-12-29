@@ -1,7 +1,9 @@
 """Paired synthetic benchmark, conditional on knowing the number of triplets."""
 
 import argparse
+from dataclasses import replace
 import json
+from pathlib import Path
 import time
 
 import numpy as np
@@ -57,10 +59,27 @@ def main():
     parser.add_argument(
         "--singlet", choices=["none", "known", "unknown", "estimate"], default="none"
     )
+    parser.add_argument("--priors", help="Path to NH_biliares_JRES.json (optional).")
+    parser.add_argument("--field-mhz", type=float, help="Override field frequency in MHz.")
+    parser.add_argument(
+        "--generic-fraction",
+        type=float,
+        help="Override generic_fraction (e.g. 0.0 for pure bile-acid evaluation).",
+    )
     parser.add_argument("--device", choices=["auto", "cpu", "mps", "cuda"], default="auto")
     args = parser.parse_args()
     model = load_checkpoint(args.checkpoint, select_device(args.device))
     cfg = model.cfg
+    sim_overrides = {}
+    if args.priors is not None:
+        sim_overrides["priors_path"] = str(Path(args.priors).expanduser())
+    if args.field_mhz is not None:
+        sim_overrides["field_mhz"] = args.field_mhz
+    if args.generic_fraction is not None:
+        sim_overrides["generic_fraction"] = args.generic_fraction
+    if sim_overrides:
+        cfg = replace(cfg, simulation=replace(cfg.simulation, **sim_overrides))
+        cfg.check()
     if not 1 <= args.count <= cfg.model.slots or args.samples < 1:
         parser.error("Supply at least one sample and 1..slots triplets.")
     rng = np.random.default_rng(args.seed)

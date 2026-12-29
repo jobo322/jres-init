@@ -139,6 +139,8 @@ def main():
     for name in ("epochs", "steps", "batch", "validation-steps", "slots"):
         parser.add_argument("--" + name, type=int)
     parser.add_argument("--learning-rate", type=float)
+    parser.add_argument("--priors", help="Path to NH_biliares_JRES.json (optional).")
+    parser.add_argument("--field-mhz", type=float, help="Spectrometer frequency in MHz (optional).")
     parser.add_argument("--train-dir")
     parser.add_argument("--val-dir")
     args = parser.parse_args()
@@ -152,11 +154,12 @@ def main():
             "batch",
             "validation_steps",
             "learning_rate",
+            "field_mhz",
             "train_dir",
             "val_dir",
         ):
             if getattr(args, key) is not None:
-                parser.error("Only --epochs and --device may be changed on resume.")
+                parser.error("Only --epochs, --device and --priors may be changed on resume.")
         args.train_dir, args.val_dir = state["train_dir"], state["val_dir"]
         if (args.epochs if args.epochs is not None else cfg.train.epochs) <= state["epoch"]:
             parser.error("Already finished. Set --epochs to a larger total.")
@@ -173,6 +176,13 @@ def main():
             args.val_dir = str(Path(args.val_dir).resolve())
             if args.train_dir == args.val_dir:
                 parser.error("Training and validation folders must differ.")
+    sim_overrides = {}
+    if args.priors is not None:
+        sim_overrides["priors_path"] = str(Path(args.priors).expanduser())
+    if args.field_mhz is not None:
+        sim_overrides["field_mhz"] = args.field_mhz
+    if sim_overrides:
+        cfg = replace(cfg, simulation=replace(cfg.simulation, **sim_overrides))
     overrides = {
         k: getattr(args, k)
         for k in ("batch", "steps", "validation_steps", "epochs", "learning_rate")
