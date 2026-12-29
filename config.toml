@@ -1,0 +1,33 @@
+# Unidades: s, Hz, s^-1. Centros relativos a origin_hz.
+[grid]
+echoes = 64
+dt_s = 0.005
+first_s = 0.0
+points = 256
+df_hz = 0.25
+sign = 1
+
+[model]
+slots = 1
+center_limit = 16.0
+j_min = 4.0
+j_max = 10.0
+j_step = 0.25
+gamma_min = 0.25
+gamma_max = 2.0
+rate_min = 0.3
+rate_max = 12.0
+filter_gamma = 0.6
+filter_rate = 3.0
+nms_center = 1.0
+nms_j = 0.75
+
+[train]
+seed = 1729
+batch = 8
+steps = 100
+validation_steps = 10
+epochs = 30
+learning_rate = 0.001
+reconstruction_weight = 0.2
+negative_fraction = 0.10

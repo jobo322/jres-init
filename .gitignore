@@ -1,0 +1,24 @@
+# Python environments & caches
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+*.egg-info/
+.pytest_cache/
+.ipynb_checkpoints/
+
+# Training outputs & local data (stored in Google Drive)
+runs/
+datos/
+*.npz
+*.tmp
+*.pt
+!examples/pilot.pt
+resultado*.json
+fisica*.json
+mezcla*.json
+
+# OS / editor artifacts
+.DS_Store
+.vscode/
+.idea/
