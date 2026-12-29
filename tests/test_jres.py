@@ -172,5 +172,196 @@ class PipelineTests(unittest.TestCase):
         self.assertTrue(torch.isfinite(model.head[-1].weight.grad).all())
 
 
+class BileAcidsTests(unittest.TestCase):
+    def setUp(self):
+        self.repo = Path(__file__).parents[1]
+        self.cfg = Config.load(self.repo / "config_biliares.toml")
+
+    def test_config_biliares_and_pilot_backwards_compatibility(self):
+        self.assertEqual(self.cfg.grid.points, 1024)
+        self.assertEqual(self.cfg.model.slots, 6)
+        self.assertGreaterEqual(self.cfg.model.gamma_max, 6.0)
+        self.assertEqual(self.cfg.simulation.mode, "bile_acids")
+        pilot = self.repo / "examples" / "pilot.pt"
+        if pilot.is_file():
+            model = load_checkpoint(pilot, "cpu")
+            self.assertEqual(model.cfg.simulation.mode, "generic")
+
+    def test_priors_loading_via_path_and_env(self):
+        import os
+        from jres.bile_acids import DEFAULT_PRIORS_ENV, SPECIES_ORDER, load_priors, resolve_priors_path
+
+        resolved = resolve_priors_path()
+        priors = load_priors(resolved)
+        self.assertEqual(len(priors.traces), 5)
+        self.assertEqual(len(priors.complete_traces), 2)
+        self.assertEqual(len(priors.profiles), 24)
+        for sp in SPECIES_ORDER:
+            self.assertGreater(priors.fwhm_medians_hz[sp], 5.0)
+
+        old = os.environ.get(DEFAULT_PRIORS_ENV)
+        try:
+            os.environ[DEFAULT_PRIORS_ENV] = str(resolved)
+            self.assertEqual(resolve_priors_path(), resolved)
+        finally:
+            if old is None:
+                os.environ.pop(DEFAULT_PRIORS_ENV, None)
+            else:
+                os.environ[DEFAULT_PRIORS_ENV] = old
+
+    def test_hierarchical_reproducibility_bounds_and_ordering(self):
+        from jres.bile_acids import SPECIES_ORDER, load_priors, simulate_bile_acids
+
+        priors = load_priors()
+        s1 = simulate_bile_acids(
+            self.cfg, np.random.default_rng(1234), count=6, with_singlet=True, priors=priors
+        )
+        s2 = simulate_bile_acids(
+            self.cfg, np.random.default_rng(1234), count=6, with_singlet=True, priors=priors
+        )
+        np.testing.assert_array_equal(s1.signal, s2.signal)
+        np.testing.assert_array_equal(s1.labels, s2.labels)
+        np.testing.assert_array_equal(s1.coefficients, s2.coefficients)
+        np.testing.assert_array_equal(s1.singlets, s2.singlets)
+        self.assertEqual(s1.species, SPECIES_ORDER)
+
+        m = self.cfg.model
+        lo = np.array([-m.center_limit, m.j_min, m.gamma_min, m.rate_min])
+        hi = np.array([m.center_limit, m.j_max, m.gamma_max, m.rate_max])
+
+        broad_gammas = []
+        narrow_gammas = []
+        rng = np.random.default_rng(77)
+        for field_mhz in (600.0, 800.0):
+            cfg_f = replace(self.cfg, simulation=replace(self.cfg.simulation, field_mhz=field_mhz))
+            for regime in ("narrow", "broad"):
+                for _ in range(5):
+                    sample = simulate_bile_acids(
+                        cfg_f, rng, count=6, with_singlet=False, priors=priors, linewidth_regime=regime
+                    )
+                    self.assertEqual(sample.signal.shape, (cfg_f.grid.echoes, cfg_f.grid.points))
+                    self.assertTrue(np.isfinite(sample.signal).all())
+                    self.assertTrue((sample.labels >= lo).all() and (sample.labels <= hi).all())
+                    centers = dict(zip(sample.species, sample.labels[:, 0]))
+                    self.assertGreater(centers["TCA"], centers["TDCA"])
+                    self.assertGreater(centers["TDCA"], centers["TCDCA"])
+                    self.assertGreater(centers["TCDCA"], centers["GCA"])
+                    self.assertGreater(centers["GCA"], centers["GDCA"])
+                    self.assertGreater(centers["GDCA"], centers["GCDCA"])
+                    if regime == "broad":
+                        broad_gammas.extend(sample.labels[:, 2].tolist())
+                    else:
+                        narrow_gammas.extend(sample.labels[:, 2].tolist())
+
+        self.assertGreater(np.median(broad_gammas), 2.2)
+        self.assertLess(np.median(narrow_gammas), 1.8)
+
+        # Verify generic_fraction mixes bile-acid and generic samples in simulate().
+        rng_mix = np.random.default_rng(99)
+        mixed = [simulate(self.cfg, rng_mix, stage=5, count=4) for _ in range(40)]
+        n_generic = sum(s.species is None for s in mixed)
+        self.assertGreater(n_generic, 0)
+        self.assertLess(n_generic, len(mixed))
+
+    def test_bile_acid_npz_roundtrip_and_batch_backward(self):
+        from jres.bile_acids import load_priors, simulate_bile_acids
+        from jres.data import batch_stream
+
+        priors = load_priors()
+        sample = simulate_bile_acids(
+            self.cfg, np.random.default_rng(55), count=6, with_singlet=True, priors=priors
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "bile.npz"
+            write_sample(path, sample, self.cfg)
+            loaded = read_sample(path, self.cfg, supervised=True)
+            self.assertAlmostEqual(loaded.origin, sample.origin)
+            np.testing.assert_allclose(loaded.labels, sample.labels)
+            np.testing.assert_allclose(loaded.singlets, sample.singlets)
+            self.assertEqual(len(read_sample(path, self.cfg, supervised=False).labels), 0)
+
+        small_cfg = replace(self.cfg, train=replace(self.cfg.train, batch=2))
+        batch = next(batch_stream(small_cfg, stage=5, seed=[1729, 1, 1], steps=1, device="cpu"))
+        model = Initializer(small_cfg)
+        out = model(batch[0])
+        self.assertEqual(tuple(out["theta"].shape), (2, 6, 4))
+        loss, _ = objective(model, out, batch)
+        loss.backward()
+        self.assertTrue(torch.isfinite(loss))
+        for name, p in model.named_parameters():
+            self.assertIsNotNone(p.grad, name)
+            self.assertTrue(torch.isfinite(p.grad).all(), name)
+
+    def test_varpro_family_sharing(self):
+        from jres.bile_acids import SPECIES_ORDER, family_groups
+
+        t, f = self.cfg.grid.axes()
+        groups = family_groups(SPECIES_ORDER)
+        theta = np.array(
+            [
+                [45.0, 6.2, 2.4, 2.5],
+                [32.0, 6.2, 2.4, 3.0],
+                [24.4, 6.2, 2.4, 2.2],
+                [-5.0, 7.4, 3.6, 3.4],
+                [-26.0, 7.4, 3.6, 2.8],
+                [-47.5, 7.4, 3.6, 3.1],
+            ]
+        )
+        coeff = np.array([0.8 + 0.3j, 0.5 - 0.2j, 0.7 + 0.1j, 1.4 - 0.5j, 1.1 + 0.4j, 1.3 - 0.2j])
+        signal = (coeff[:, None, None] * basis(theta, t, f, self.cfg.grid.sign)).sum(0)
+        start = theta + np.array([0.3, -0.25, 0.3, 0.4])
+
+        fitted = refine(signal, start, self.cfg, max_nfev=60, share_j=groups, share_gamma=groups)
+        self.assertTrue(fitted.success)
+        np.testing.assert_allclose(fitted.theta, theta, atol=2e-4)
+        np.testing.assert_allclose(fitted.coefficients, coeff, atol=1e-4)
+        self.assertEqual(len(set(fitted.theta[:3, 1].tolist())), 1)
+        self.assertEqual(len(set(fitted.theta[3:, 1].tolist())), 1)
+        self.assertEqual(len(set(fitted.theta[:3, 2].tolist())), 1)
+        self.assertEqual(len(set(fitted.theta[3:, 2].tolist())), 1)
+
+        with self.assertRaises(ValueError):
+            refine(signal, start, self.cfg, share_j=[0, 1])
+
+        # Verify negative J-evolution sign with analytical VARPRO and varying singlet.
+        cfg_neg = replace(self.cfg, grid=replace(self.cfg.grid, sign=-1))
+        sub_theta = theta[:2]
+        sub_coeff = coeff[:2]
+        y_neg = (sub_coeff[:, None, None] * basis(sub_theta, t, f, -1)).sum(0)
+        y_neg += (1.2 - 0.5j) * basis([10.0, 0.0, 1.8, 3.5], t, f, -1, singlet=True)
+        fit_neg = refine(
+            y_neg,
+            sub_theta + np.array([0.2, -0.15, 0.2, 0.3]),
+            cfg_neg,
+            singlets=np.array([[10.3, 1.5, 2.8]]),
+            max_nfev=60,
+            vary_singlet=True,
+            share_j=[0, 0],
+        )
+        self.assertTrue(fit_neg.success)
+        np.testing.assert_allclose(fit_neg.theta, sub_theta, atol=2e-4)
+        np.testing.assert_allclose(fit_neg.nuisance_shapes, [[10.0, 1.8, 3.5]], atol=2e-4)
+
+    def test_identifiability_cell_smoke(self):
+        from jres.bile_acids import load_priors
+        from jres.identifiability import run_cell
+
+        priors = load_priors()
+        summary = run_cell(
+            self.cfg,
+            priors,
+            species=("TDCA", "TCDCA"),
+            linewidth_regime="narrow",
+            snr=20.0,
+            trials=1,
+            seed=11,
+            max_nfev=15,
+            sharing_modes=("free", "share_j"),
+            include_physical=True,
+        )
+        self.assertEqual(set(summary.keys()), {"free", "share_j", "physical_free"})
+        self.assertGreaterEqual(summary["free"]["success_rate"], 0.0)
+
+
 if __name__ == "__main__":
     unittest.main()
