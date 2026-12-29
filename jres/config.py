@@ -1,7 +1,7 @@
 """Acquisition axes and physical search bounds."""
 
 import tomllib
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, field
 from pathlib import Path
 
 import numpy as np
@@ -56,14 +56,34 @@ class Train:
 
 
 @dataclass(frozen=True)
+class Simulation:
+    mode: str = "generic"
+    field_mhz: float = 600.0
+    reference_ppm: float = 7.935
+    generic_fraction: float = 0.25
+    priors_path: str = ""
+    global_shift_ppm: float = 0.015
+    family_shift_ppm: float = 0.004
+    span_jitter_frac: float = 0.12
+    alpha_jitter: float = 0.03
+    weak_missing_prob: float = 0.25
+    response_jitter_log_std: float = 0.20
+    family_j_std_hz: float = 0.35
+    family_r_log_std: float = 0.25
+    broad_fraction: float = 0.50
+
+
+@dataclass(frozen=True)
 class Config:
     grid: Grid
     model: Model
     train: Train
+    simulation: Simulation = field(default_factory=Simulation)
 
     @classmethod
     def from_dict(cls, values):
-        cfg = cls(Grid(**values["grid"]), Model(**values["model"]), Train(**values["train"]))
+        sim = Simulation(**values["simulation"]) if "simulation" in values else Simulation()
+        cfg = cls(Grid(**values["grid"]), Model(**values["model"]), Train(**values["train"]), sim)
         cfg.check()
         return cfg
 
@@ -75,9 +95,10 @@ class Config:
         return asdict(self)
 
     def check(self):
-        g, m, h = self.grid, self.model, self.train
-        if not all(np.isfinite(v) for group in self.as_dict().values() for v in group.values()):
-            raise ValueError("Configuration must contain finite numbers.")
+        g, m, h, s = self.grid, self.model, self.train, self.simulation
+        for group in (g, m, h):
+            if not all(np.isfinite(v) for v in asdict(group).values()):
+                raise ValueError("Configuration must contain finite numbers.")
         if g.echoes < 8 or g.points < 16 or min(g.dt_s, g.df_hz) <= 0 or g.first_s < 0:
             raise ValueError("Check grid size, start time and increments.")
         if g.sign not in (-1, 1) or not 1 <= m.slots <= 6:
@@ -97,3 +118,42 @@ class Config:
             raise ValueError("Check training settings.")
         if not 0 <= h.negative_fraction < 1 or h.reconstruction_weight < 0:
             raise ValueError("Invalid loss weight or probability.")
+        if s.mode not in ("generic", "bile_acids"):
+            raise ValueError("Simulation mode must be 'generic' or 'bile_acids'.")
+        numeric_sim = (
+            s.field_mhz,
+            s.reference_ppm,
+            s.generic_fraction,
+            s.global_shift_ppm,
+            s.family_shift_ppm,
+            s.span_jitter_frac,
+            s.alpha_jitter,
+            s.weak_missing_prob,
+            s.response_jitter_log_std,
+            s.family_j_std_hz,
+            s.family_r_log_std,
+            s.broad_fraction,
+        )
+        if not all(np.isfinite(v) for v in numeric_sim):
+            raise ValueError("Simulation configuration must contain finite numbers.")
+        if s.field_mhz <= 0:
+            raise ValueError("field_mhz must be positive.")
+        if not (
+            0 <= s.generic_fraction <= 1
+            and 0 <= s.weak_missing_prob <= 1
+            and 0 <= s.broad_fraction <= 1
+        ):
+            raise ValueError("Simulation fractions/probabilities must lie in [0, 1].")
+        if (
+            min(
+                s.global_shift_ppm,
+                s.family_shift_ppm,
+                s.span_jitter_frac,
+                s.alpha_jitter,
+                s.response_jitter_log_std,
+                s.family_j_std_hz,
+                s.family_r_log_std,
+            )
+            < 0
+        ):
+            raise ValueError("Simulation jitter/std parameters must be nonnegative.")
