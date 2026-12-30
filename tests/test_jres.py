@@ -362,6 +362,20 @@ class BileAcidsTests(unittest.TestCase):
         self.assertEqual(set(summary.keys()), {"free", "share_j", "physical_free"})
         self.assertGreaterEqual(summary["free"]["success_rate"], 0.0)
 
+    def test_min_stage_curriculum_and_validation(self):
+        from jres.train import stage_for_epoch
+
+        # min_stage=1 matches the original 5-stage schedule.
+        self.assertEqual([stage_for_epoch(e, 50, 1) for e in (1, 10, 11, 31, 50)], [1, 1, 2, 4, 5])
+        # min_stage=4 splits epochs across multi-triplet stages 4 and 5 only.
+        self.assertEqual([stage_for_epoch(e, 50, 4) for e in (1, 25, 26, 50)], [4, 4, 5, 5])
+        # min_stage=5 stays in stage 5 across resumed epochs (e.g. 51..90).
+        self.assertEqual([stage_for_epoch(e, 90, 5) for e in (1, 51, 70, 90)], [5, 5, 5, 5])
+
+        for bad in (0, 6):
+            with self.assertRaises(ValueError):
+                replace(self.cfg, train=replace(self.cfg.train, min_stage=bad)).check()
+
 
 if __name__ == "__main__":
     unittest.main()

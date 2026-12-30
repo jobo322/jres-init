@@ -53,6 +53,7 @@ class Train:
     learning_rate: float
     reconstruction_weight: float
     negative_fraction: float
+    min_stage: int = 1
 
 
 @dataclass(frozen=True)
@@ -116,6 +117,8 @@ class Config:
             raise ValueError("Leave room for both outer lines within the F2 window.")
         if min(h.batch, h.steps, h.validation_steps, h.epochs, h.learning_rate) <= 0:
             raise ValueError("Check training settings.")
+        if not 1 <= h.min_stage <= 5 or h.min_stage != int(h.min_stage):
+            raise ValueError("min_stage must be an integer in 1..5.")
         if not 0 <= h.negative_fraction < 1 or h.reconstruction_weight < 0:
             raise ValueError("Invalid loss weight or probability.")
         if s.mode not in ("generic", "bile_acids"):

@@ -49,6 +49,12 @@ def epoch_pass(model, batches, optimizer=None):
     }
 
 
+def stage_for_epoch(epoch, epochs, min_stage=1):
+    """Map 1-based epoch onto curriculum stages min_stage..5."""
+    n_stages = 6 - min_stage
+    return min(5, min_stage + (epoch - 1) * n_stages // epochs)
+
+
 def train(cfg, args, device, resume_state=None):
     cfg.check()
     torch.manual_seed(cfg.train.seed)
@@ -80,7 +86,7 @@ def train(cfg, args, device, resume_state=None):
         optimizer.load_state_dict(resume_state["optimizer"])
     print(
         f"device={device}, parameters={sum(p.numel() for p in model.parameters()):,}, "
-        f"slots={cfg.model.slots}",
+        f"slots={cfg.model.slots}, min_stage={h.min_stage}",
         flush=True,
     )
     out = args.out
@@ -92,7 +98,7 @@ def train(cfg, args, device, resume_state=None):
     records = list(resume_state["history"]) if resume_state else []
     for epoch in range(start + 1, h.epochs + 1):
         tic = time.perf_counter()
-        stage = min(5, 1 + (epoch - 1) * 5 // h.epochs)
+        stage = stage_for_epoch(epoch, h.epochs, h.min_stage)
         batches = batch_stream(cfg, stage, [h.seed, 1, epoch], h.steps, device, args.train_dir)
         train_metrics = epoch_pass(model, batches, optimizer)
         # Use the same independent validation examples at full difficulty every epoch.
@@ -138,6 +144,7 @@ def main():
     mode.add_argument("--init", type=Path)
     for name in ("epochs", "steps", "batch", "validation-steps", "slots"):
         parser.add_argument("--" + name, type=int)
+    parser.add_argument("--min-stage", type=int, choices=[1, 2, 3, 4, 5])
     parser.add_argument("--learning-rate", type=float)
     parser.add_argument("--priors", help="Path to NH_biliares_JRES.json (optional).")
     parser.add_argument("--field-mhz", type=float, help="Spectrometer frequency in MHz (optional).")
@@ -159,7 +166,9 @@ def main():
             "val_dir",
         ):
             if getattr(args, key) is not None:
-                parser.error("Only --epochs, --device and --priors may be changed on resume.")
+                parser.error(
+                    "Only --epochs, --device, --priors and --min-stage may be changed on resume."
+                )
         args.train_dir, args.val_dir = state["train_dir"], state["val_dir"]
         if (args.epochs if args.epochs is not None else cfg.train.epochs) <= state["epoch"]:
             parser.error("Already finished. Set --epochs to a larger total.")
@@ -185,7 +194,7 @@ def main():
         cfg = replace(cfg, simulation=replace(cfg.simulation, **sim_overrides))
     overrides = {
         k: getattr(args, k)
-        for k in ("batch", "steps", "validation_steps", "epochs", "learning_rate")
+        for k in ("batch", "steps", "validation_steps", "epochs", "learning_rate", "min_stage")
         if getattr(args, k) is not None
     }
     cfg = replace(cfg, train=replace(cfg.train, **overrides))
