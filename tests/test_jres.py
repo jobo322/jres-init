@@ -376,6 +376,58 @@ class BileAcidsTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 replace(self.cfg, train=replace(self.cfg.train, min_stage=bad)).check()
 
+    def test_bruker_hybrid_reader_and_baseline(self):
+        from jres.bruker import (
+            extract_native_roi,
+            load_bruker_hybrid,
+            resample_roi_to_config,
+            subtract_edge_baseline,
+        )
+
+        # Synthetic minimal Bruker 2D JRES directory (no external files required).
+        td1, td2_c = 16, 512
+        sw_hz, sf_mhz = 10000.0, 600.0
+        dt_s = 0.012
+        t2 = np.arange(td2_c) / sw_hz
+        t1 = np.arange(td1) * dt_s
+        # Singlet at offset -2000 Hz from carrier (O1 = 2800 Hz -> 4.667 + (-2000/600))
+        fid = np.exp(-3.0 * t1[:, None]) * np.exp((-10.0 - 2j * np.pi * 500.0) * t2[None, :])
+        raw = np.empty((td1, 2 * td2_c), dtype="<i4")
+        raw[:, 0::2] = np.round(fid.real * 1e6).astype("<i4")
+        raw[:, 1::2] = np.round(fid.imag * 1e6).astype("<i4")
+
+        with tempfile.TemporaryDirectory() as tmp:
+            exp = Path(tmp) / "exp"
+            (exp / "pdata" / "1").mkdir(parents=True)
+            raw.tofile(exp / "ser")
+            (exp / "acqus").write_text(
+                f"##$TD= {2 * td2_c}\n##$BYTORDA= 0\n##$DTYPA= 0\n##$GRPDLY= 0\n"
+                f"##$SW_h= {sw_hz}\n##$BF1= {sf_mhz}\n##$O1= 2820.0\n##$PULPROG= <jresgpprqf>\n"
+                f"##$INF= (0..7)\n0 {dt_s * 1e6}\n##$D= (0..16)\n"
+                + " ".join(["0"] * 17)
+                + "\n##$P= (0..16)\n"
+                + " ".join(["0"] * 17)
+                + "\n",
+                encoding="latin-1",
+            )
+            (exp / "acqu2s").write_text(f"##$TD= {td1}\n##$SW_h= {1.0 / dt_s}\n", encoding="latin-1")
+            (exp / "pdata" / "1" / "procs").write_text(
+                f"##$SF= {sf_mhz}\n##$OFFSET= 13.0\n", encoding="latin-1"
+            )
+
+            hybrid = load_bruker_hybrid(exp, si_f2=4096)
+            self.assertEqual(hybrid.signal.shape, (td1, 4096))
+            self.assertTrue(np.all(np.diff(hybrid.ppm) > 0))
+            roi, cfg_n, orig = extract_native_roi(hybrid, self.cfg, center_ppm=7.935, points=256)
+            self.assertEqual(roi.shape, (td1, 256))
+            clean, bg = subtract_edge_baseline(roi, cfg_n.grid.axes()[1], edge_hz=(-250.0, 250.0))
+            self.assertEqual(clean.shape, roi.shape)
+            self.assertTrue(np.isfinite(clean).all() and np.isfinite(bg).all())
+
+            resampled, _ = resample_roi_to_config(hybrid, self.cfg, center_ppm=7.935)
+            self.assertEqual(resampled.shape, (self.cfg.grid.echoes, self.cfg.grid.points))
+            self.assertTrue(np.isfinite(resampled).all())
+
 
 if __name__ == "__main__":
     unittest.main()
