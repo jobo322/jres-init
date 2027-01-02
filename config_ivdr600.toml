@@ -1,0 +1,56 @@
+# Configuración nativa para espectros Bruker IVDr 2D JRES (jresgpprqf, 600.11 MHz).
+# Malla exacta: TD1=40 ecos (dt=12.8184 ms, t0=2.414 ms), SI_F2=32768 (df=0.30599176 Hz),
+# ventana NH de 800 puntos (~244.8 Hz, ~7.73-8.14 ppm).
+# Incluye rizado sinc en F1=0 por truncamiento del agua (AQ≈0.4018 s) y fondo residual lento.
+[grid]
+echoes = 40
+dt_s = 0.0128184
+first_s = 0.002414
+points = 800
+df_hz = 0.30599176
+sign = 1
+
+[model]
+slots = 6
+center_limit = 104.0
+j_min = 4.0
+j_max = 10.0
+j_step = 0.25
+gamma_min = 0.25
+gamma_max = 5.0
+rate_min = 0.3
+rate_max = 25.0
+filter_gamma = 1.5
+filter_rate = 8.0
+nms_center = 1.0
+nms_j = 0.75
+
+[train]
+seed = 1729
+batch = 8
+steps = 120
+validation_steps = 25
+epochs = 60
+learning_rate = 0.0005
+reconstruction_weight = 0.2
+negative_fraction = 0.12
+min_stage = 1
+
+[simulation]
+mode = "bile_acids"
+field_mhz = 600.11
+reference_ppm = 7.935
+generic_fraction = 0.25
+priors_path = ""
+global_shift_ppm = 0.018
+family_shift_ppm = 0.004
+span_jitter_frac = 0.12
+alpha_jitter = 0.03
+weak_missing_prob = 0.25
+response_jitter_log_std = 0.20
+family_j_std_hz = 0.35
+family_r_log_std = 0.25
+broad_fraction = 0.25
+sinc_ripple_prob = 0.75
+aq_s = 0.4018
+residual_baseline_prob = 0.50

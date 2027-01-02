@@ -428,6 +428,42 @@ class BileAcidsTests(unittest.TestCase):
             self.assertEqual(resampled.shape, (self.cfg.grid.echoes, self.cfg.grid.points))
             self.assertTrue(np.isfinite(resampled).all())
 
+    def test_ivdr600_config_and_sinc_ripple(self):
+        from jres.data import batch_stream
+
+        ivdr_cfg = Config.load(self.repo / "config_ivdr600.toml")
+        self.assertEqual((ivdr_cfg.grid.echoes, ivdr_cfg.grid.points), (40, 800))
+        self.assertEqual(ivdr_cfg.model.rate_max, 25.0)
+        self.assertGreater(ivdr_cfg.simulation.sinc_ripple_prob, 0.0)
+        self.assertGreater(ivdr_cfg.simulation.residual_baseline_prob, 0.0)
+
+        # Ensure sinc ripple / baseline alters stage >= 3 signals cleanly and stays finite.
+        cfg_rip = replace(
+            ivdr_cfg,
+            simulation=replace(
+                ivdr_cfg.simulation,
+                generic_fraction=0.0,
+                sinc_ripple_prob=1.0,
+                residual_baseline_prob=1.0,
+            ),
+        )
+        cfg_clean = replace(
+            cfg_rip,
+            simulation=replace(cfg_rip.simulation, sinc_ripple_prob=0.0, residual_baseline_prob=0.0),
+        )
+        s_rip = simulate(cfg_rip, np.random.default_rng(101), stage=5, count=4, with_singlet=False)
+        s_clean = simulate(cfg_clean, np.random.default_rng(101), stage=5, count=4, with_singlet=False)
+        self.assertTrue(np.isfinite(s_rip.signal).all())
+        self.assertGreater(np.linalg.norm(s_rip.signal - s_clean.signal), 0.0)
+
+        # Verify model forward/backward on native 40x800 grid.
+        small_cfg = replace(ivdr_cfg, train=replace(ivdr_cfg.train, batch=2))
+        batch = next(batch_stream(small_cfg, stage=5, seed=[1729, 1, 1], steps=1, device="cpu"))
+        model = Initializer(small_cfg)
+        loss, _ = objective(model, model(batch[0]), batch)
+        loss.backward()
+        self.assertTrue(torch.isfinite(loss))
+
 
 if __name__ == "__main__":
     unittest.main()

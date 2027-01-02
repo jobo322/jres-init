@@ -232,3 +232,45 @@ def subtract_edge_baseline(
     coef = np.linalg.lstsq(design_all[edge_mask], roi[:, edge_mask].T, rcond=None)[0]
     background = (design_all @ coef).T
     return np.ascontiguousarray(roi - background), np.ascontiguousarray(background)
+
+
+def main():
+    import argparse
+    from .data import Sample, write_sample
+
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("exp_dir", type=Path, help="Bruker experiment folder containing ser/acqus.")
+    parser.add_argument("--out", type=Path, required=True, help="Output hybrid .npz path.")
+    parser.add_argument("--config", default="config_ivdr600.toml")
+    parser.add_argument("--si-f2", type=int, default=32768)
+    parser.add_argument("--center-ppm", type=float, default=7.935)
+    parser.add_argument("--no-baseline", action="store_true", help="Keep raw water-tail baseline.")
+    args = parser.parse_args()
+
+    cfg = Config.load(args.config)
+    hybrid = load_bruker_hybrid(args.exp_dir, si_f2=args.si_f2)
+    roi, cfg_native, origin_hz = extract_native_roi(
+        hybrid, cfg, center_ppm=args.center_ppm, points=cfg.grid.points, sign=cfg.grid.sign
+    )
+    if not args.no_baseline:
+        roi, bg = subtract_edge_baseline(roi, cfg_native.grid.axes()[1])
+        bg_frac = float(np.linalg.norm(bg) / max(np.linalg.norm(roi + bg), 1e-12))
+    else:
+        bg_frac = 0.0
+    sample = Sample(
+        signal=roi,
+        labels=np.empty((0, 4), dtype=float),
+        singlets=np.empty((0, 3), dtype=float),
+        origin=origin_hz,
+    )
+    args.out.parent.mkdir(parents=True, exist_ok=True)
+    write_sample(args.out, sample, cfg)
+    print(
+        f"Exported {args.exp_dir.name} -> {args.out} | shape={roi.shape} | "
+        f"origin={origin_hz:.2f} Hz ({origin_hz / hybrid.sf_mhz:.4f} ppm) | "
+        f"bg_removed={bg_frac:.3f}"
+    )
+
+
+if __name__ == "__main__":
+    main()
