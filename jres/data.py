@@ -19,6 +19,37 @@ class Sample:
     species: tuple[str, ...] | None = None
 
 
+def add_experimental_artifacts(signal, cfg, rng, stage, *, ref_height):
+    """Add optional F1=0 water-truncation sinc ripple and slow residual complex baseline."""
+    sim = cfg.simulation
+    if stage < 3 or (sim.sinc_ripple_prob <= 0 and sim.residual_baseline_prob <= 0):
+        return signal
+    t, f = cfg.grid.axes()
+    fn = f / max(float(np.max(np.abs(f))), 1.0)
+    if sim.sinc_ripple_prob > 0 and rng.random() < sim.sinc_ripple_prob:
+        aq = sim.aq_s * float(rng.uniform(0.95, 1.05))
+        r_water = float(np.exp(rng.uniform(np.log(0.3), np.log(3.5))))
+        # Truncated off-resonance water FID creates a complex F1=0 comb with period 1/AQ.
+        amp = ref_height * float(np.exp(rng.uniform(np.log(0.03), np.log(0.35))))
+        phase = float(rng.uniform(-np.pi, np.pi))
+        slope = 1.0 + float(rng.uniform(-0.25, 0.25)) * fn
+        ripple = (
+            amp
+            * np.exp(1j * phase)
+            * np.exp(-r_water * t)[:, None]
+            * (slope * np.exp(-2j * np.pi * f * aq))[None, :]
+        )
+        signal = signal + ripple
+    if sim.residual_baseline_prob > 0 and rng.random() < sim.residual_baseline_prob:
+        r_bg = float(np.exp(rng.uniform(np.log(0.3), np.log(3.0))))
+        amp = ref_height * float(np.exp(rng.uniform(np.log(0.02), np.log(0.25))))
+        coeffs = (rng.normal(size=3) + 1j * rng.normal(size=3)) * np.array([1.0, 0.6, 0.4])
+        poly = coeffs[0] + coeffs[1] * fn + coeffs[2] * (fn**2)
+        poly /= max(float(np.max(np.abs(poly))), 1e-12)
+        signal = signal + amp * np.exp(-r_bg * t)[:, None] * poly[None, :]
+    return signal
+
+
 def simulate_generic(cfg, rng, stage=5, *, count=None, with_singlet=None):
     """Generate one generic random synthetic ROI across stages 1..5."""
     g, m = cfg.grid, cfg.model
@@ -62,6 +93,7 @@ def simulate_generic(cfg, rng, stage=5, *, count=None, with_singlet=None):
         signal += strength * basis([position, 0, width, rate], t, f, g.sign, singlet=True)
     # Typical unattenuated outer-line height / standard deviation per quadrature.
     height = np.median(amplitudes / (4 * labels[:, 2])) if count else 0.3
+    signal = add_experimental_artifacts(signal, cfg, rng, stage, ref_height=float(height))
     snr = 100.0 if stage == 1 else log_uniform(1.0 if stage == 5 else 3.0, 60, 1)[0]
     noise = rng.normal(size=signal.shape) + 1j * rng.normal(size=signal.shape)
     signal += noise * (height / snr)

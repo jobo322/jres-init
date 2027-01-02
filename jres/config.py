@@ -72,6 +72,9 @@ class Simulation:
     family_j_std_hz: float = 0.35
     family_r_log_std: float = 0.25
     broad_fraction: float = 0.50
+    sinc_ripple_prob: float = 0.0
+    aq_s: float = 0.4018
+    residual_baseline_prob: float = 0.0
 
 
 @dataclass(frozen=True)
@@ -136,15 +139,20 @@ class Config:
             s.family_j_std_hz,
             s.family_r_log_std,
             s.broad_fraction,
+            s.sinc_ripple_prob,
+            s.aq_s,
+            s.residual_baseline_prob,
         )
         if not all(np.isfinite(v) for v in numeric_sim):
             raise ValueError("Simulation configuration must contain finite numbers.")
-        if s.field_mhz <= 0:
-            raise ValueError("field_mhz must be positive.")
+        if s.field_mhz <= 0 or s.aq_s <= 0:
+            raise ValueError("field_mhz and aq_s must be positive.")
         if not (
             0 <= s.generic_fraction <= 1
             and 0 <= s.weak_missing_prob <= 1
             and 0 <= s.broad_fraction <= 1
+            and 0 <= s.sinc_ripple_prob <= 1
+            and 0 <= s.residual_baseline_prob <= 1
         ):
             raise ValueError("Simulation fractions/probabilities must lie in [0, 1].")
         if (

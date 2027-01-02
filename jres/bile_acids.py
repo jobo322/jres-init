@@ -546,7 +546,10 @@ def simulate_bile_acids(
         )
         signal += strength * basis([position, 0.0, width, rate], t, f, g.sign, singlet=True)
 
+    from .data import Sample, add_experimental_artifacts
+
     height = float(np.median(amplitudes / (4.0 * labels[:, 2]))) if n else 0.3
+    signal = add_experimental_artifacts(signal, cfg, rng, stage, ref_height=height)
     if snr is None:
         effective_snr = 100.0 if stage == 1 else float(_log_uniform(rng, 1.0 if stage == 5 else 3.0, 60.0))
     else:
